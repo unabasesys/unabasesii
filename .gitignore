@@ -14,3 +14,18 @@ __pycache__/
 
 # Logs
 *.log
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Local/temp
+_temp/
+temp/
+downloads/
+
+# Virtualenv
+venv/
+.venv/
