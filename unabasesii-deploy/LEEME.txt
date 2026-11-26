@@ -5,6 +5,11 @@ Mantenga a su lado unabasesii-deploy.json y la carpeta unabasesii-deploy.
 Usa Windows PowerShell y OpenSSH. No necesita Python instalado en Windows.
 La clave local se toma de ../../LinuxUB01.pem, relativa a la carpeta del .bat.
 Si mueve el actualizador, ajuste KeyPath en el JSON. La clave no se copia.
+Debe existir un .env local no vacio junto al .bat.
+Al ejecutar normalmente, copia automaticamente ese .env COMPLETO al servidor.
+Los valores remotos que no existan en el archivo local se eliminan del .env.
+Revise el .env local antes de ejecutar: tambien se copian HOST, DEBUG,
+COMPRAS_PDF_ENABLED y todas las demas variables, no solo ROMA_API_KEY.
 
 EJECUTA EN EL SERVIDOR
   cd ~/unabasesii
@@ -12,6 +17,7 @@ EJECUTA EN EL SERVIDOR
   venv/bin/python -m pip install -r requirements.txt
   venv/bin/python -m pip check
   [comprueba dependencias y sintaxis de app/]
+  [respalda .env remoto y lo reemplaza con el .env local, con permisos 0600]
   sudo -n systemctl enable unabasesii
   sudo -n systemctl restart unabasesii
   [comprueba systemd y tres respuestas HTTP 200 de /health en el puerto 8001]
@@ -33,8 +39,14 @@ incorporar desde origin; en ese caso se conserva y se informa el error.
 Si algun cache fue versionado antes, debe revisarse aparte: .gitignore no
 lo deja de versionar automaticamente.
 
-El actualizador obtiene los cambios publicados en Git. No sube los cambios
-locales de Windows pendientes de commit/push. No hace rollback automatico.
+El codigo se obtiene desde Git; los cambios de codigo locales requieren
+commit/push. El .env se envia directamente por SSH cifrado, sin incluirlo
+en Git, argumentos de procesos ni mensajes de consola. No hay confirmaciones
+adicionales para esta copia. No hace rollback automatico.
+Si habia un .env remoto, guarda una copia privada .env.backup-<identificador>.
+Si otro proceso edita el .env mientras se actualiza, cancela su reemplazo.
+No sigue enlaces simbolicos ni sobrescribe un .env versionado en Git.
+Las variables definidas en systemd tienen prioridad sobre el .env.
 Las dependencias se instalan en el venv existente antes del reinicio.
 Si falla el pull, pip o la validacion, no ejecuta el reinicio; los archivos
 o paquetes actualizados hasta ese punto permanecen en el servidor.
@@ -44,7 +56,7 @@ OPCIONES (PowerShell, desde la carpeta del .bat)
   .\Actualizar-unabasesii.bat --check
     Diagnostico sin pull, instalacion, enable ni reinicio.
   .\Actualizar-unabasesii.bat --no-tail
-    Actualiza, instala y reinicia; verifica y termina sin seguir los logs.
+    Actualiza, instala, copia el .env y reinicia; termina sin seguir los logs.
   .\Actualizar-unabasesii.bat --help
     Muestra ayuda sin conectar al servidor.
 

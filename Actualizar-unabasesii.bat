@@ -18,7 +18,7 @@ exit /b %deploy_exit%
 
 :usage
 echo Uso: Actualizar-unabasesii.bat [--check ^| --no-tail]
-echo Sin argumentos: actualiza, reinicia y muestra logs en vivo.
+echo Sin argumentos: actualiza, copia el .env local, reinicia y muestra logs.
 echo --check: diagnostico sin cambios ni reinicio.
 echo --no-tail: actualiza y reinicia sin dejar los logs abiertos.
 if /I "%~1"=="--help" exit /b 0

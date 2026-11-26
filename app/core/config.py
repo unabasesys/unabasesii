@@ -45,3 +45,4 @@ DEFAULT_TIMEZONE: str = "America/Santiago"
 COMPRAS_PDF_INTERVAL_HOURS: float = float(os.getenv("COMPRAS_PDF_INTERVAL_HOURS", "3"))
 COMPRAS_PDF_ENABLED: bool = os.getenv("COMPRAS_PDF_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
 LISBOA_API_URL: str = os.getenv("LISBOA_API_URL", "https://lisboa.unabase.com/node/app/sii/list")
+ROMA_API_KEY: str = os.getenv("ROMA_API_KEY", "").strip()

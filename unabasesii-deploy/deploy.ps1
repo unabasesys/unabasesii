@@ -22,8 +22,21 @@ try {
                  '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
                  '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15',
                  '-o', 'ServerAliveCountMax=3',
-                 "$($config.User)@$($config.HostName)", "python3 - $Mode $payload")
-    Get-Content -LiteralPath $RemoteScript -Raw -Encoding UTF8 | & $ssh @sshArgs
+                 "$($config.User)@$($config.HostName)")
+    $script = Get-Content -LiteralPath $RemoteScript -Raw -Encoding UTF8
+    if ($Mode -ne '--check') {
+        $localEnv = Join-Path $BaseDir '.env'
+        if (-not (Test-Path -LiteralPath $localEnv -PathType Leaf)) {
+            throw 'No existe el .env local. No se actualizo el servidor.'
+        }
+        $content = [IO.File]::ReadAllText($localEnv)
+        if ([string]::IsNullOrWhiteSpace($content)) { throw 'El .env local esta vacio. No se actualizo el servidor.' }
+        $content64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($content))
+        # El archivo privado viaja por stdin cifrado de SSH, nunca como argumento.
+        $script = "ENV_CONTENT_B64 = '" + $content64 + "'`n" + $script
+        Write-Host 'Se copiara el .env local completo, con respaldo del .env remoto.'
+    }
+    $script | & $ssh @sshArgs "python3 - $Mode $payload"
     exit $LASTEXITCODE
 } catch {
     Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red

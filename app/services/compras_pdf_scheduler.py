@@ -21,6 +21,7 @@ from app.core.config import (
     COMPRAS_PDF_ENABLED,
     COMPRAS_PDF_INTERVAL_HOURS,
     LISBOA_API_URL,
+    ROMA_API_KEY,
     SII_HEADLESS,
 )
 from app.core.execution_gate import sii_serial_execution
@@ -46,7 +47,13 @@ def _obtener_dv(rut_raw: str) -> str:
 def _fetch_empresas() -> list[dict]:
     """Obtiene la lista de empresas desde lisboa.unabase.com."""
     try:
-        resp = requests.get(LISBOA_API_URL, timeout=30)
+        headers = {"x-api-key": ROMA_API_KEY} if ROMA_API_KEY else {}
+        resp = requests.get(
+            LISBOA_API_URL, headers=headers, timeout=30, allow_redirects=False,
+        )
+        # No reenviar la credencial a otro destino por una redirección HTTP.
+        if 300 <= resp.status_code < 400:
+            raise RuntimeError("Lisboa devolvio una redireccion; revise LISBOA_API_URL")
         resp.raise_for_status()
         data = resp.json()
         empresas = data.get("data", [])
