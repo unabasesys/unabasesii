@@ -92,7 +92,7 @@ def format_fecha_humana(fecha: Any) -> str:
 
 # ── Estado del documento → status ───────────────────────────────────────────
 def estado_a_status(estado: Any, recepcion_estado: Any = "") -> str:
-    """Deriva el campo `status` del documento, replicando la lógica de 4D.
+    """Deriva `status` con la lógica de 4D y estados explícitos no vigentes.
 
     Equivalente a:
         If (estado_doc="nula" | estado_doc="nulo"
@@ -102,10 +102,15 @@ def estado_a_status(estado: Any, recepcion_estado: Any = "") -> str:
     (4D compara strings sin distinguir mayúsculas/minúsculas.)
     Devuelve "nula" cuando el documento no es válido, "ok" en caso contrario.
     Aplica tanto a boletas como a facturas/compras.
+    Los reclamos conservan su motivo en recepcion.estado; "nula" es el
+    indicador de no vigencia del contrato con Node, no una anulación del DTE.
     """
-    e = str(estado or "").strip().lower()
+    e = " ".join(str(estado or "").lower().split())
     r = str(recepcion_estado or "").strip().lower()
-    if e in ("nula", "nulo", "observado receptor") or r == "r":
+    if e in (
+        "nula", "nulo", "anulada", "anulado", "observado receptor",
+        "reclamado", "reclamada", "reclamados", "rechazado", "rechazada",
+    ) or r == "r":
         return "nula"
     return "ok"
 
@@ -138,6 +143,7 @@ def format_document_for_node(doc: Dict[str, Any]) -> Dict[str, Any]:
         "recepcion": {
             "fecha_recepcion_humana": format_fecha_humana(doc.get("fecha_recepcion")),
             "fecha_acuse_humana": format_fecha_humana(doc.get("fecha_acuse")),
+            "fecha_reclamo_humana": format_fecha_humana(doc.get("fecha_reclamo")),
             "estado": str(doc.get("estado", "") or ""),
         },
         "emisor": {

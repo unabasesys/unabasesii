@@ -1,0 +1,56 @@
+ACTUALIZAR UNABASESII CON SYSTEMD
+
+Haga doble clic en Actualizar-unabasesii.bat en la raiz de sii-service.
+Mantenga a su lado unabasesii-deploy.json y la carpeta unabasesii-deploy.
+Usa Windows PowerShell y OpenSSH. No necesita Python instalado en Windows.
+La clave local se toma de ../../LinuxUB01.pem, relativa a la carpeta del .bat.
+Si mueve el actualizador, ajuste KeyPath en el JSON. La clave no se copia.
+
+EJECUTA EN EL SERVIDOR
+  cd ~/unabasesii
+  git pull --ff-only origin main
+  venv/bin/python -m pip install -r requirements.txt
+  venv/bin/python -m pip check
+  [comprueba dependencias y sintaxis de app/]
+  sudo -n systemctl enable unabasesii
+  sudo -n systemctl restart unabasesii
+  [comprueba systemd y tres respuestas HTTP 200 de /health en el puerto 8001]
+  systemctl status unabasesii --no-pager --full
+  sudo -n journalctl -u unabasesii -n 60 -f --no-pager
+
+El uso directo del Python del venv equivale a activarlo con source.
+Se respeta el comando de arranque configurado en la unidad systemd existente.
+El usuario SSH necesita permiso sudo sin contrasena para esas operaciones;
+si no lo tiene, se muestra el error y no se intenta pedir una clave oculta.
+
+GIT Y ARCHIVOS TEMPORALES
+Los temporales, caches, PDF, CSV y capturas NO versionados no bloquean la
+comprobacion de cambios. No se borran ni se incluyen en commits.
+Se detiene ante cambios en archivos versionados o si las ramas divergen.
+No ejecuta git add ., git commit, git reset ni git clean.
+Git puede rechazar el pull si un archivo local colisiona con uno que intenta
+incorporar desde origin; en ese caso se conserva y se informa el error.
+Si algun cache fue versionado antes, debe revisarse aparte: .gitignore no
+lo deja de versionar automaticamente.
+
+El actualizador obtiene los cambios publicados en Git. No sube los cambios
+locales de Windows pendientes de commit/push. No hace rollback automatico.
+Las dependencias se instalan en el venv existente antes del reinicio.
+Si falla el pull, pip o la validacion, no ejecuta el reinicio; los archivos
+o paquetes actualizados hasta ese punto permanecen en el servidor.
+El reinicio puede interrumpir trabajos de scraping en curso.
+
+OPCIONES (PowerShell, desde la carpeta del .bat)
+  .\Actualizar-unabasesii.bat --check
+    Diagnostico sin pull, instalacion, enable ni reinicio.
+  .\Actualizar-unabasesii.bat --no-tail
+    Actualiza, instala y reinicia; verifica y termina sin seguir los logs.
+  .\Actualizar-unabasesii.bat --help
+    Muestra ayuda sin conectar al servidor.
+
+Espere SERVICIO ACTIVO Y VERIFICADO antes de cerrar la ventana.
+Luego puede cerrarla: systemd mantiene el servicio en ejecucion.
+Se verifica la identidad SSH con known_hosts; no se desactiva esa proteccion.
+
+PRUEBAS LOCALES (sin SSH ni cambios reales)
+  python -B -m unittest discover -s unabasesii-deploy -p test_remote.py -v

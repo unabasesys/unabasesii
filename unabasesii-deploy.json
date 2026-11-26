@@ -1,0 +1,12 @@
+{
+  "HostName": "ec2-98-92-140-183.compute-1.amazonaws.com",
+  "User": "ubuntu",
+  "SshPort": 22,
+  "KeyPath": "../../LinuxUB01.pem",
+  "RemoteDir": "~/unabasesii",
+  "Branch": "main",
+  "ServiceName": "unabasesii",
+  "Ports": [8001],
+  "HealthPath": "/health",
+  "StartupTimeout": 90
+}

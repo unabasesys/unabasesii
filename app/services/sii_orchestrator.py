@@ -243,7 +243,11 @@ async def process_sii_request(request: SiiRequest) -> Dict[str, Any]:
     )
 
     # ── Formatear respuesta ─────────────────────────────────────────────
-    extra_meta: Dict[str, Any] = {"elapsed_s": round(elapsed, 2)}
+    extra_meta: Dict[str, Any] = {
+        "elapsed_s": round(elapsed, 2),
+        "compras_ok": compras_ok,
+        "boletas_ok": boletas_ok,
+    }
 
     # ── Encolar PDFs en background ──────────────────────────────────────
     if hostname and (compras_ok or boletas_ok):
@@ -266,7 +270,10 @@ async def process_sii_request(request: SiiRequest) -> Dict[str, Any]:
             rut, dv, compras_ok, boletas_ok, pdf_status,
         )
 
-    return build_sii_response(compras_raw, boletas_raw, extra_meta)
+    response = build_sii_response(compras_raw, boletas_raw, extra_meta)
+    if not (compras_ok and boletas_ok):
+        response["status"] = "partial"
+    return response
 
 
 async def _noop_download() -> tuple[list, bool]:

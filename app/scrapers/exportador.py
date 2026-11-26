@@ -1,5 +1,7 @@
 # exportador.py
 import argparse
+import csv
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -7,6 +9,7 @@ from playwright.sync_api import Playwright, sync_playwright
 
 from app.core.browser import build_chromium_launch_kwargs
 from app.scrapers.sii_session import close_sii_session
+from app.services.compras_registry import consolidate_compras_csv, read_compras_rows
 
 DOWNLOAD_TIMEOUT_MS = 90_000
 DOWNLOAD_RETRIES = 2
@@ -30,7 +33,7 @@ def guardar_diagnostico(page, ruta_destino: Path, nombre: str) -> None:
 
 
 def esperar_descarga_csv(page, ruta_destino: Path):
-    boton_descarga = page.locator("button:has-text('Descargar Detalles')").first
+    boton_descarga = page.get_by_role("button", name=re.compile(r"^Descargar Detalles$", re.I)).locator("visible=true").first
     boton_descarga.wait_for(state="visible", timeout=45_000)
 
     for intento in range(1, DOWNLOAD_RETRIES + 1):
@@ -54,19 +57,70 @@ def esperar_descarga_csv(page, ruta_destino: Path):
             boton_descarga.wait_for(state="visible", timeout=45_000)
 
 
+def seleccionar_seccion(page, nombre: str) -> None:
+    tab = page.get_by_text(nombre, exact=True).locator("visible=true").first
+    tab.click()
+    # El RCV carga los resúmenes por AJAX. No descargar la tabla anterior.
+    page.wait_for_load_state("networkidle", timeout=45_000)
+    selected = tab.locator(
+        "xpath=ancestor-or-self::*[@aria-selected='true' or "
+        "contains(concat(' ', normalize-space(@class), ' '), ' active ')][1]"
+    )
+    selected.wait_for(state="visible", timeout=45_000)
+
+
+def descargar_seccion(page, nombre: str, destination: Path) -> None:
+    """Un resumen explícitamente vacío es válido; un timeout no lo es."""
+    seleccionar_seccion(page, nombre)
+    empty = page.get_by_text(re.compile(r"^Sin informaci[oó]n\.?$", re.I)).locator("visible=true")
+    download_button = page.get_by_role(
+        "button", name=re.compile(r"^Descargar Detalles$", re.I)
+    ).locator("visible=true")
+    empty.or_(download_button).first.wait_for(state="visible", timeout=45_000)
+    if empty.count():
+        with destination.open("w", encoding="utf-8-sig", newline="") as fh:
+            csv.writer(fh, delimiter=";").writerow(["Tipo Doc", "RUT Proveedor", "Folio"])
+        print(f"[COMPRAS-CSV] {nombre}: sin documentos")
+        return
+    download = esperar_descarga_csv(page, destination)
+    # Protección adicional si el SII entregara el archivo de la pestaña anterior.
+    filename = download.suggested_filename.upper()
+    if nombre == "Reclamados" and "COMPRA_REGISTRO" in filename:
+        raise RuntimeError("SII entregó Registro al consultar Reclamados")
+    if nombre == "Registro" and "COMPRA_RECLAM" in filename:
+        raise RuntimeError("SII entregó Reclamados al consultar Registro")
+    download.save_as(destination)
+    read_compras_rows(destination)
+    print(f"[COMPRAS-CSV] {nombre}: descarga validada")
+
+
+def descargar_compras_y_reclamados(page, destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    registro = destination.with_name(f"{destination.stem}_registro.csv")
+    reclamados = destination.with_name(f"{destination.stem}_reclamados.csv")
+    try:
+        descargar_seccion(page, "Registro", registro)
+        descargar_seccion(page, "Reclamados", reclamados)
+        consolidate_compras_csv(registro, reclamados, destination)
+    except Exception:
+        guardar_diagnostico(page, destination, "compras_registro_reclamados_error")
+        raise
+
+
 def run(playwright: Playwright, rut_usuario: str, clave_usuario: str, fecha: str, ruta_csv: str, headless: bool):
     ruta_destino = Path(ruta_csv).expanduser().resolve()
 
-    def parse_mes(fecha_str: str) -> str:
+    def parse_periodo(fecha_str: str) -> datetime:
         for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%d/%m/%Y", "%d-%m-%Y"):
             try:
                 f = datetime.strptime(fecha_str.strip(), fmt)
-                return f.strftime("%m")
+                return f
             except ValueError:
                 pass
-        return datetime.now().strftime("%m")
+        raise ValueError(f"Fecha inválida para el RCV: {fecha_str}")
 
-    mes_str = parse_mes(fecha)
+    periodo = parse_periodo(fecha)
+    mes_str = periodo.strftime("%m")
 
     print("[PY] RUT:", rut_usuario)
     print("[PY] Fecha:", fecha, "-> mes", mes_str)
@@ -159,21 +213,17 @@ def run(playwright: Playwright, rut_usuario: str, clave_usuario: str, fecha: str
         except Exception:
             page.locator("#periodoMes").select_option(str(int(mes_str)))
 
+        # Identificar el selector de año por sus opciones, sin depender de su ID.
+        page.locator("select").filter(
+            has=page.locator("option").filter(has_text=re.compile(rf"^\s*{periodo.year}\s*$"))
+        ).select_option(label=str(periodo.year))
+
         page.get_by_role("button", name="Consultar").click()
         print("Consultando datos del mes...")
 
-        page.wait_for_selector("button:has-text('Descargar Detalles')")
+        page.wait_for_load_state("networkidle", timeout=45_000)
+        descargar_compras_y_reclamados(page, ruta_destino)
 
-        download = esperar_descarga_csv(page, ruta_destino)
-
-        ruta_destino.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            ruta_destino.unlink(missing_ok=True)
-        except Exception:
-            pass
-        download.save_as(ruta_destino)
-
-        print("Archivo descargado como:", download.suggested_filename)
         print("Archivo guardado en:", ruta_destino)
         print("Proceso completado correctamente.")
     finally:

@@ -9,6 +9,8 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from app.services.compras_registry import merge_compras, normalize_header, read_compras_rows
+
 logger = logging.getLogger(__name__)
 
 # Encodings a probar en orden
@@ -43,20 +45,38 @@ def _detect_delimiter(first_line: str) -> str:
 # ── Compras ─────────────────────────────────────────────────────────────────
 def parse_compras_row(row: Dict[str, str]) -> Optional[Dict[str, Any]]:
     try:
+        fields = {normalize_header(k): str(v or "").strip() for k, v in row.items()}
+
+        def field(*names: str, default: str = "") -> str:
+            return next((fields[name] for name in names if fields.get(name)), default)
+
+        estado = field("estado")
+        fecha_reclamo = field("fecha reclamo", "fecha de reclamo")
+        if fecha_reclamo.lower() in {"-", "0", "null", "none"}:
+            fecha_reclamo = ""
+        reclamado = (
+            field("estado rcv").lower() in {"reclamado", "reclamados"}
+            or estado.lower() in {"reclamado", "reclamada", "reclamados", "rechazado", "rechazada"}
+            or field("recepcion estado", "recepcion_estado").upper() == "R"
+            or fecha_reclamo.lower() not in {"", "-", "0", "null", "none"}
+        )
         return {
-            "folio": str(row.get("Folio", "")),
-            "tipo_doc": str(row.get("Tipo Doc", "")),
-            "rut_proveedor": str(row.get("RUT Proveedor", "")),
-            "razon_social": str(row.get("Razon Social", "")),
-            "fecha": str(row.get("Fecha Docto", "")),
-            "fecha_recepcion": str(row.get("Fecha Recepcion", "")),
-            "fecha_acuse": str(row.get("Fecha Acuse", "")),
-            "monto_neto": str(row.get("Monto Neto", "0")),
-            "monto_exento": str(row.get("Monto Exento", "0")),
-            "monto_iva_recuperable": str(row.get("Monto IVA Recuperable", "0")),
-            "monto_otro_impuesto": str(row.get("Valor Otro Impuesto", "0")),
-            "codigo_otro_impuesto": str(row.get("Codigo Otro Impuesto", "0")),
-            "monto_total": str(row.get("Monto Total", "0")),
+            "folio": field("folio"),
+            "tipo_doc": field("tipo doc"),
+            "rut_proveedor": field("rut proveedor"),
+            "razon_social": field("razon social"),
+            "fecha": field("fecha docto"),
+            "fecha_recepcion": field("fecha recepcion"),
+            "fecha_acuse": field("fecha acuse"),
+            "fecha_reclamo": fecha_reclamo if reclamado else "",
+            "estado": "reclamado" if reclamado else estado,
+            "recepcion_estado": "R" if reclamado else "",
+            "monto_neto": field("monto neto"),
+            "monto_exento": field("monto exento"),
+            "monto_iva_recuperable": field("monto iva recuperable", "monto iva"),
+            "monto_otro_impuesto": field("valor otro impuesto"),
+            "codigo_otro_impuesto": field("codigo otro impuesto"),
+            "monto_total": field("monto total"),
         }
     except Exception as exc:
         logger.warning("[CSV-PARSER] Error parseando fila compras: %s", exc)
@@ -134,6 +154,15 @@ def parse_csv(csv_path: Path, tipo: str) -> List[Dict[str, Any]]:
     if not csv_path.exists():
         logger.warning("[CSV-PARSER] CSV no existe: %s", csv_path)
         return []
+
+    if tipo == "compras":
+        documents = []
+        for row in read_compras_rows(csv_path):
+            doc = parse_compras_row(row)
+            if doc is None:
+                raise ValueError("No se pudo interpretar un documento de compras")
+            documents.append(doc)
+        return merge_compras(documents)
 
     row_parser = parse_compras_row if tipo == "compras" else parse_boletas_row
     documentos: List[Dict[str, Any]] = []
