@@ -58,7 +58,7 @@ def esperar_descarga_csv(page, ruta_destino: Path):
 
 
 def seleccionar_seccion(page, nombre: str) -> None:
-    tab = page.get_by_text(nombre, exact=True).locator("visible=true").first
+    tab = page.get_by_role("link", name=nombre, exact=True).locator("visible=true").first
     tab.click()
     # El RCV carga los resúmenes por AJAX. No descargar la tabla anterior.
     page.wait_for_load_state("networkidle", timeout=45_000)
@@ -72,7 +72,9 @@ def seleccionar_seccion(page, nombre: str) -> None:
 def descargar_seccion(page, nombre: str, destination: Path) -> None:
     """Un resumen explícitamente vacío es válido; un timeout no lo es."""
     seleccionar_seccion(page, nombre)
-    empty = page.get_by_text(re.compile(r"^Sin informaci[oó]n\.?$", re.I)).locator("visible=true")
+    empty = page.get_by_text(re.compile(
+        rf"^(?:Sin informaci[oó]n|No hay informaci[oó]n de {re.escape(nombre)})\.?$", re.I
+    )).locator("visible=true")
     download_button = page.get_by_role(
         "button", name=re.compile(r"^Descargar Detalles$", re.I)
     ).locator("visible=true")

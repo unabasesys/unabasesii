@@ -27,7 +27,11 @@ def read_compras_rows(path: Path) -> list[dict[str, str]]:
         raise ValueError(f"CSV de compras sin columnas de identificación: {path.name}")
     rows = []
     for row in reader:
-        if None in row or any(value is None for value in row.values()):
+        # El RCV añade un separador final a las filas, pero no al encabezado.
+        # DictReader lo representa como columnas extra sin nombre. Sólo es
+        # seguro descartarlas si están vacías; nunca ignorar datos sobrantes.
+        extra = row.pop(None, [])
+        if any(value.strip() for value in extra) or any(value is None for value in row.values()):
             raise ValueError(f"Fila incompleta o inválida en {path.name}")
         normalized = {normalize_header(k): v.strip() for k, v in row.items()}
         if not any(normalized.values()):

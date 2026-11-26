@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from app.scrapers.exportador import descargar_compras_y_reclamados
-from app.services.compras_registry import consolidate_compras_csv, merge_compras
+from app.services.compras_registry import consolidate_compras_csv, merge_compras, read_compras_rows
 from app.services.csv_parser import parse_compras_row, parse_csv
 from app.utils.formatters import build_sii_response, estado_a_status
 
@@ -23,6 +23,26 @@ def compra(folio="5041", rut="77601386-2", tipo="33", **fields):
 
 
 class ComprasReclamadasTests(unittest.TestCase):
+    def test_sii_trailing_empty_columns_in_both_exports(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for section, claim_date in (("registro", ""), ("reclamados", "21/11/2026 15:00:16")):
+                path = root / f"{section}.csv"
+                path.write_text(
+                    'Tipo Doc;RUT Proveedor;Folio;Razon Social;Monto Neto;Fecha Reclamo\n'
+                    f'33;77601386-2;5041;"Proveedor; SpA";248716;{claim_date};\n',
+                    encoding="utf-8-sig",
+                )
+                self.assertEqual(len(read_compras_rows(path)), 1)
+            consolidate_compras_csv(root / "registro.csv", root / "reclamados.csv", root / "out.csv")
+            response = build_sii_response(parse_csv(root / "out.csv", "compras"), [])
+            self.assertEqual(response["total"], 1)
+            doc = response["documentos"][0]
+            self.assertEqual(doc["emisor"]["razon_social"], "Proveedor; SpA")
+            self.assertEqual(doc["total"]["neto"], 248716)
+            self.assertEqual(doc["recepcion"]["estado"], "reclamado")
+            self.assertEqual(doc["recepcion"]["fecha_reclamo_humana"], "21/11/2026 15:00:16")
+
     def test_two_exports_to_node_keeps_claimed_documents_for_update(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -106,7 +126,11 @@ class ComprasReclamadasTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             write_csv(root / "registro.csv", [compra()])
-            for content in ("<html>Sesión expirada</html>", "", "Tipo Doc;RUT Proveedor;Folio\n33;77601386-2\n"):
+            for content in (
+                "<html>Sesión expirada</html>", "",
+                "Tipo Doc;RUT Proveedor;Folio\n33;77601386-2\n",
+                "Tipo Doc;RUT Proveedor;Folio\n33;77601386-2;5041;dato sin columna\n",
+            ):
                 (root / "reclamados.csv").write_text(content, encoding="utf-8")
                 with self.assertRaises(ValueError):
                     consolidate_compras_csv(root / "registro.csv", root / "reclamados.csv", root / "out.csv")

@@ -24,11 +24,13 @@ let section = 'Registro';
 async function load(name, link) {
   document.querySelectorAll('li').forEach(el => el.className = '');
   link.parentElement.className = 'active';
+  const main = document.getElementById('summary');
+  main.innerHTML = '<p>No hay información de ' + name + '.</p>';
   const result = await fetch('/summary?section=' + name).then(r => r.json());
   section = name;
-  const main = document.getElementById('summary');
+  // Reproduce el mensaje vacío transitorio del RCV durante su carga AJAX.
+  if (result.empty) { return; }
   main.innerHTML = '';
-  if (result.empty) { main.innerHTML = '<p>Sin información</p>'; return; }
   const button = document.createElement('button');
   button.textContent = 'Descargar Detalles';
   button.onclick = () => {
@@ -64,7 +66,7 @@ class ComprasBrowserTests(unittest.TestCase):
                             route.fulfill(content_type="application/json", body=json.dumps({
                                 "empty": empty_reclamados if claimed else empty_registro,
                                 "csv": "Tipo Doc;RUT Proveedor;Folio;Fecha Reclamo\n33;77601386-2;5041;"
-                                       + ("21/11/2026 15:00:16" if claimed else "") + "\n",
+                                       + ("21/11/2026 15:00:16" if claimed else "") + ";\n",
                             }))
 
                         page.route("https://rcv.test/**", route_request)
