@@ -115,6 +115,30 @@ def estado_a_status(estado: Any, recepcion_estado: Any = "") -> str:
     return "ok"
 
 
+# ── Referencia a otro documento (NC/ND) ─────────────────────────────────────
+def build_referencia(doc: Dict[str, Any]) -> Dict[str, Any] | None:
+    """Documento al que apunta una nota de credito o de debito.
+
+    El registro de compras no publica un estado de anulacion para las
+    facturas: cuando una NC deja una factura sin efecto, lo unico que lo
+    declara son las columnas de referencia de la nota. Se emiten tal cual
+    vienen, salvo el folio, que se entrega sin los ceros a la izquierda para
+    que calce con el `numero` del documento referido.
+
+    Devuelve None cuando la fila no referencia nada (el caso de casi todas
+    las facturas).
+    """
+    tipo = str(doc.get("tipo_doc_referencia", "") or "").strip()
+    folio = str(doc.get("folio_doc_referencia", "") or "").strip()
+    if not tipo and not folio:
+        return None
+    return {
+        "codigo": map_codigo_tipo_documento(tipo) if tipo else None,
+        "tipo": map_tipo_documento(tipo) if tipo else "",
+        "numero": (folio.lstrip("0") or "0") if folio else "",
+    }
+
+
 # ── Formateo de un documento individual ─────────────────────────────────────
 def format_document_for_node(doc: Dict[str, Any]) -> Dict[str, Any]:
     from app.utils.rut import extract_rut_number, extract_rut_dv
@@ -161,6 +185,7 @@ def format_document_for_node(doc: Dict[str, Any]) -> Dict[str, Any]:
             "detalles_otros_impuestos": otros_impuestos,
         },
         "descripcion": [],
+        "referencia": build_referencia(doc),
         "pdf": None,
         "xml": None,
         "status": estado_a_status(doc.get("estado", ""), doc.get("recepcion_estado", "")),

@@ -77,6 +77,20 @@ def parse_compras_row(row: Dict[str, str]) -> Optional[Dict[str, Any]]:
             "monto_otro_impuesto": field("valor otro impuesto"),
             "codigo_otro_impuesto": field("codigo otro impuesto"),
             "monto_total": field("monto total"),
+            # Documento al que apunta una NC/ND. El RCV no marca como anulada la
+            # factura que una nota de credito deja sin efecto: lo unico que lo
+            # declara es esta referencia, asi que sin ella Node no puede
+            # relacionar la nota con su factura. Vacio en el resto de los tipos.
+            "tipo_doc_referencia": field(
+                "tipo docto. referencia", "tipo docto referencia",
+                "tipo doc. referencia", "tipo doc referencia",
+                "tipo documento referencia",
+            ),
+            "folio_doc_referencia": field(
+                "folio docto. referencia", "folio docto referencia",
+                "folio doc. referencia", "folio doc referencia",
+                "folio documento referencia",
+            ),
         }
     except Exception as exc:
         logger.warning("[CSV-PARSER] Error parseando fila compras: %s", exc)
