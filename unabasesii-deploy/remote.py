@@ -12,6 +12,14 @@ import tempfile
 import time
 import urllib.request
 
+try:
+    ENV_CONTENT_B64
+except NameError:
+    # El actualizador antepone esta variable solo cuando hay un .env local que
+    # copiar. Si no la define, el .env del servidor se conserva tal cual: nunca
+    # se reemplaza por uno vacio ni se borra.
+    ENV_CONTENT_B64 = None
+
 
 def env_snapshot(repo):
     path = repo / '.env'
@@ -214,6 +222,8 @@ def deploy(config, check=False, no_tail=False, env_content=None):
                 raise RuntimeError('El pull incorporo un .env versionado. No se subieron secretos.')
             save_env(repo, env_content, env_hash)
             say('.env local sincronizado con permisos privados.')
+        else:
+            say('Sin .env local: se conserva el .env del servidor sin cambios.')
         say('Habilitando y reiniciando la unidad systemd ' + service + '...')
         try:
             run(['sudo', '-n', 'systemctl', 'enable', service], timeout=60)
@@ -235,7 +245,8 @@ if __name__ == '__main__':
             raise RuntimeError('Modo de ejecucion invalido.')
         config = json.loads(base64.b64decode(sys.argv[2]).decode('utf-8'))
         env_content = None
-        if sys.argv[1] != '--check':
+        # Vacio o ausente significa "no tocar el .env remoto", no "dejarlo vacio".
+        if sys.argv[1] != '--check' and ENV_CONTENT_B64:
             env_content = base64.b64decode(ENV_CONTENT_B64).decode('utf-8-sig')
         deploy(config, check=sys.argv[1] == '--check', no_tail=sys.argv[1] == '--no-tail',
                env_content=env_content)

@@ -169,6 +169,25 @@ class DeployTests(unittest.TestCase):
         snapshot.assert_not_called()
         save.assert_not_called()
 
+    def test_deploy_without_local_env_keeps_remote_env_and_restarts(self):
+        # Sin .env local no hay nada que copiar: el del servidor queda intacto
+        # y el despliegue sigue igual. Nunca se escribe un .env vacio.
+        with patch.object(remote, 'env_snapshot') as snapshot, \
+                patch.object(remote, 'env_bindings') as validate, \
+                patch.object(remote, 'save_env') as save:
+            remote.deploy(self.config, no_tail=True, env_content=None)
+        snapshot.assert_not_called()
+        validate.assert_not_called()
+        save.assert_not_called()
+        self.assertIn(['sudo', '-n', 'systemctl', 'restart', 'unabasesii'], self.commands())
+
+    def test_blank_env_content_aborts_instead_of_emptying_remote_env(self):
+        with patch.object(remote, 'save_env') as save:
+            with self.assertRaisesRegex(RuntimeError, 'vacio'):
+                remote.deploy(self.config, no_tail=True, env_content='   \n')
+        save.assert_not_called()
+        self.run.assert_not_called()
+
     def test_versioned_env_is_not_overwritten(self):
         original = self.git_output
         self.output.side_effect = lambda args, **kwargs: '.env' if args[1] == 'ls-files' else original(args, **kwargs)
@@ -177,6 +196,13 @@ class DeployTests(unittest.TestCase):
                 remote.deploy(self.config, env_content='KEY=test\n')
         save.assert_not_called()
         self.run.assert_not_called()
+
+
+class EnvPayloadTests(unittest.TestCase):
+    def test_payload_is_optional(self):
+        # El actualizador antepone ENV_CONTENT_B64 solo cuando hay .env local.
+        # Sin ese prefijo el script debe correr igual, no fallar con NameError.
+        self.assertIsNone(remote.ENV_CONTENT_B64)
 
 
 class EnvFileTests(unittest.TestCase):
