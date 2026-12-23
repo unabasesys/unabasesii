@@ -76,6 +76,7 @@ def parse_compras_row(row: Dict[str, str]) -> Optional[Dict[str, Any]]:
             "monto_iva_recuperable": field("monto iva recuperable", "monto iva"),
             "monto_otro_impuesto": field("valor otro impuesto"),
             "codigo_otro_impuesto": field("codigo otro impuesto"),
+            "tasa_otro_impuesto": field("tasa otro impuesto"),
             "monto_total": field("monto total"),
             # Documento al que apunta una NC/ND. El RCV no marca como anulada la
             # factura que una nota de credito deja sin efecto: lo unico que lo

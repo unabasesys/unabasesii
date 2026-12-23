@@ -2,6 +2,7 @@
 Formateo de documentos SII al formato esperado por Node.js.
 """
 
+import math
 import re
 from typing import Any, Dict, List
 
@@ -16,9 +17,9 @@ def map_otro_impuesto_nombre(codigo_oi: Any, etiqueta: Any = "") -> str:
     except Exception:
         code = None
 
-    if code == 28:
+    if code in {28, 35}:
         return "imp_combustible"
-    if code in {25, 26, 27, 271}:
+    if code in {24, 25, 26, 27, 271}:
         return "imp_ila"
 
     combined = s + " " + etiqueta_s
@@ -43,6 +44,43 @@ def to_num(value: Any) -> float:
         return float(s)
     except (ValueError, TypeError):
         return 0.0
+
+
+def _parse_tasa(value: Any) -> float | None:
+    # El RCV usa tanto 31.5 como 31,5. El punto no es separador de miles en una tasa.
+    try:
+        tasa = float(str(value).strip().removesuffix("%").replace(",", "."))
+    except ValueError:
+        return None
+    return tasa if math.isfinite(tasa) else None
+
+
+def _format_otros_impuestos(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
+    # Registro y Reclamados pueden repetir un impuesto, a veces sin la tasa.
+    tasas_por_impuesto = {}
+    for row in doc.get("otros_impuestos", [doc]):
+        codigo = str(row.get("codigo_otro_impuesto", "")).strip()
+        monto = to_num(row.get("monto_otro_impuesto"))
+        if not monto and not codigo:
+            continue
+        tasa = _parse_tasa(row.get("tasa_otro_impuesto"))
+        tasas = tasas_por_impuesto.setdefault((codigo, monto), [])
+        if tasa is not None and tasa not in tasas:
+            tasas.append(tasa)
+
+    detalles = []
+    for (codigo, monto), tasas in tasas_por_impuesto.items():
+        nombre = map_otro_impuesto_nombre(codigo)
+        for tasa in tasas or [None]:
+            detalles.append({
+                "nombre": nombre,
+                "tipo": nombre,
+                "monto": monto,
+                "porcentaje": tasa,
+                "codigo": codigo,
+                "descripcion": codigo,
+            })
+    return detalles
 
 
 # ── Mapeo de tipos de documento ─────────────────────────────────────────────
@@ -143,21 +181,6 @@ def build_referencia(doc: Dict[str, Any]) -> Dict[str, Any] | None:
 def format_document_for_node(doc: Dict[str, Any]) -> Dict[str, Any]:
     from app.utils.rut import extract_rut_number, extract_rut_dv
 
-    otros_impuestos: List[Dict[str, Any]] = []
-    monto_oi = to_num(doc.get("monto_otro_impuesto", 0))
-    codigo_oi = doc.get("codigo_otro_impuesto", "")
-
-    if monto_oi > 0:
-        nombre_oi = map_otro_impuesto_nombre(codigo_oi)
-        otros_impuestos.append({
-            "nombre": nombre_oi,
-            "tipo": nombre_oi,
-            "monto": monto_oi,
-            "porcentaje": None,
-            "codigo": str(codigo_oi),
-            "descripcion": str(codigo_oi),
-        })
-
     return {
         "numero": str(doc.get("folio", "")),
         "tipo": map_tipo_documento(doc.get("tipo_doc", "")),
@@ -182,7 +205,7 @@ def format_document_for_node(doc: Dict[str, Any]) -> Dict[str, Any]:
             "retencion": to_num(doc.get("monto_retencion", 0)),
             "exento": to_num(doc.get("monto_exento", 0)),
             "total": to_num(doc.get("monto_total", 0)),
-            "detalles_otros_impuestos": otros_impuestos,
+            "detalles_otros_impuestos": _format_otros_impuestos(doc),
         },
         "descripcion": [],
         "referencia": build_referencia(doc),

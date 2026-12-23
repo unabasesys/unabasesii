@@ -67,13 +67,23 @@ def consolidate_compras_csv(registro: Path, reclamados: Path, destination: Path)
 
 
 def merge_compras(documents: list[dict]) -> list[dict]:
-    """Un reclamo prevalece ante duplicados de emisor, tipo y folio."""
+    """Conservar las filas de impuestos del RCV y dar prioridad al estado reclamado."""
     merged = {}
-    for doc in documents:
+    impuestos = {}
+    for row in documents:
+        doc = row.copy()
         rut = re.sub(r"[^0-9K]", "", doc["rut_proveedor"].upper())
         tipo = doc["tipo_doc"].strip().lstrip("0") or "0"
         folio = doc["folio"].strip().lstrip("0") or "0"
         key = (rut, tipo, folio)
+        # Cada fila adicional trae su propia combinación de código, monto y tasa.
+        # Separarla antes de mezclar los campos no vacíos de la cabecera.
+        detalle = {k: doc.pop(k, "") for k in (
+            "codigo_otro_impuesto", "monto_otro_impuesto", "tasa_otro_impuesto"
+        )}
+        if detalle["monto_otro_impuesto"] != "":
+            impuestos.setdefault(key, []).append(detalle)
+
         previous = merged.get(key)
         if previous is None:
             merged[key] = doc
@@ -82,4 +92,6 @@ def merge_compras(documents: list[dict]) -> list[dict]:
             merged[key] = {**previous, **{k: v for k, v in doc.items() if v != ""}}
         else:
             merged[key] = {**doc, **{k: v for k, v in previous.items() if v != ""}}
+    for key, doc in merged.items():
+        doc["otros_impuestos"] = impuestos.get(key, [])
     return list(merged.values())
