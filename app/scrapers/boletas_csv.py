@@ -24,6 +24,7 @@ def run(
     hostname: str = "",
     pdf_dir: Path | None = None,
     descargar_pdfs: bool = False,
+    solo_pdfs: bool = False,
 ) -> None:
     """
     Ejecuta el scraper de boletas.
@@ -38,6 +39,7 @@ def run(
         hostname: Para subir PDFs
         pdf_dir: Directorio para PDFs de boletas
         descargar_pdfs: Si descargar PDFs ademas del CSV
+        solo_pdfs: Omitir la generación de planillas en segundo plano
     """
     logger.info(
         "[BOLETAS] Ejecutando scraper | rut=%s-%s | fecha=%s | pdfs=%s | hostname=%s",
@@ -59,6 +61,7 @@ def run(
         hostname=hostname,
         pdf_dir=pdf_dir,
         descargar_pdfs=descargar_pdfs,
+        solo_pdfs=solo_pdfs,
     )
 
     logger.info("[BOLETAS] Scraper completado | rut=%s-%s", rut, dv)

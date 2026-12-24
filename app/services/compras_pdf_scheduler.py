@@ -15,7 +15,6 @@ import time
 from datetime import datetime
 
 import requests
-from playwright.sync_api import sync_playwright
 
 from app.core.config import (
     COMPRAS_PDF_ENABLED,
@@ -24,9 +23,8 @@ from app.core.config import (
     ROMA_API_KEY,
     SII_HEADLESS,
 )
-from app.core.execution_gate import sii_serial_execution
-from app.scrapers.newLogic import download_and_upload_compras_pdfs
-from app.utils.rut import extract_rut_dv, extract_rut_number, formatear_rut
+from app.services.pdf_pipeline import run_compras_pdfs_job
+from app.utils.rut import extract_rut_dv, extract_rut_number
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +70,6 @@ def _process_empresa(empresa: dict) -> None:
     if not hostname_raw:
         return
 
-    hostname = hostname_raw if hostname_raw.startswith("http") else f"https://{hostname_raw}"
     short_hostname = hostname_raw.replace("https://", "").replace("http://", "").replace(".unabase.com", "")
 
     rut_empresa_raw = empresa.get("rut", "")
@@ -83,7 +80,6 @@ def _process_empresa(empresa: dict) -> None:
         logger.warning("[COMPRAS-SCHEDULER] RUT empresa invalido para %s: %s", hostname_raw, rut_empresa_raw)
         return
 
-    rut_empresa_completo = f"{rut_empresa_num}-{dv_empresa}"
     clave = empresa.get("clave", "")
 
     rut_apoderado_raw = empresa.get("rutApoderado", "")
@@ -95,48 +91,12 @@ def _process_empresa(empresa: dict) -> None:
         logger.warning("[COMPRAS-SCHEDULER] Sin clave SII para %s, saltando", hostname_raw)
         return
 
-    # Determinar el RUT que se usara para el login (apoderado tiene prioridad)
-    if rut_apoderado and dv_apoderado and clave_apoderado:
-        rut_login = f"{rut_apoderado}-{dv_apoderado}"
-    else:
-        rut_login = rut_empresa_completo
-
-    hoy = datetime.now()
-    fecha = hoy.strftime("%Y-%m-%d")
-
-    logger.info(
-        "[COMPRAS-SCHEDULER] Procesando empresa=%s | rut_empresa=%s | rut_login=%s",
-        hostname_raw, rut_empresa_completo, rut_login,
-    )
-
     try:
-        logger.info(
-            "[COMPRAS-SCHEDULER] ▶ Iniciando descarga de PDFs | hostname=%s | rut_empresa=%s | dv_empresa=%s | "
-            "rut_apoderado=%s | dv_apoderado=%s | rut_login=%s | fecha=%s",
-            hostname_raw, rut_empresa_num, dv_empresa,
-            rut_apoderado or "(sin apoderado)", dv_apoderado or "-",
-            rut_login, fecha,
+        run_compras_pdfs_job(
+            rut=rut_empresa_num, dv=dv_empresa, clave=clave, fecha=datetime.now().strftime("%Y-%m-%d"),
+            hostname=short_hostname, rut_apoderado=rut_apoderado, dv_apoderado=dv_apoderado,
+            clave_apoderado=clave_apoderado, headless=SII_HEADLESS,
         )
-        with sii_serial_execution("compras_pdf_scheduler", rut_login, priority="background"):
-            with sync_playwright() as pw:
-                result = download_and_upload_compras_pdfs(
-                    playwright=pw,
-                    rut_usuario=rut_empresa_completo,
-                    clave_usuario=clave,
-                    fecha=fecha,
-                    hostname=short_hostname,
-                    rut_apoderado=rut_apoderado or None,
-                    dv_apoderado=dv_apoderado or None,
-                    clave_apoderado=clave_apoderado or None,
-                    headless=SII_HEADLESS,
-                )
-                logger.info(
-                    "[COMPRAS-SCHEDULER] Resultado empresa=%s: status=%s total=%s uploaded=%s",
-                    hostname_raw,
-                    result.get("status"),
-                    result.get("total"),
-                    result.get("uploaded"),
-                )
     except Exception as exc:
         logger.error("[COMPRAS-SCHEDULER] Error procesando empresa %s: %s", hostname_raw, exc)
 

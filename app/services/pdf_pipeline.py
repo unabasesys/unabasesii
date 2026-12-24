@@ -1,24 +1,20 @@
 """
 Pipeline de descarga de PDFs en segundo plano.
 
-Usa una cola con un worker thread para procesar descargas de PDFs
-de boletas y compras de forma serial (el SII no permite sesiones
-concurrentes).
+El worker procesa un trabajo a la vez con prioridad inferior a las consultas HTTP.
 """
 
 import logging
 import threading
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
 from queue import Full, Queue
 from typing import Any, Dict
 
-from playwright.sync_api import sync_playwright
-
 from app.core.config import PDF_QUEUE_MAXSIZE, SII_HEADLESS, TEMP_DIR
-from app.core.execution_gate import sii_serial_execution
+from app.services.scraper_process import run_scraper
 from app.utils.files import build_job_dir
+from app.utils.rut import normalize_rut_for_compare
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +33,7 @@ class PdfJob:
     enqueued_at: float = field(default_factory=time.monotonic)
 
 
-def _state_snapshot() -> dict[str, int]:
+def pdf_queue_stats() -> dict[str, int]:
     with _STATE_LOCK:
         return {
             "pending_jobs": len(_PENDING_KEYS),
@@ -47,6 +43,11 @@ def _state_snapshot() -> dict[str, int]:
 
 
 def _build_job_key(p: dict) -> tuple:
+    if not p.get("run_compras_pdfs", True):
+        # Las boletas son mensuales y no utilizan al apoderado.
+        fecha = p["fecha"]
+        periodo = fecha[:7] if len(fecha) == 10 and fecha[4] == fecha[7] == "-" else fecha
+        return ("boletas", p["hostname"], normalize_rut_for_compare(p["rut"] + p["dv"]), periodo)
     return (
         p.get("hostname", ""),
         p.get("rut", ""),
@@ -81,7 +82,7 @@ def _worker_loop() -> None:
         finally:
             with _STATE_LOCK:
                 _RUNNING_KEYS.discard(job.key)
-            logger.info("[PDF-PIPELINE] Job finalizado | rut=%s-%s | %s", p["rut"], p["dv"], _state_snapshot())
+            logger.info("[PDF-PIPELINE] Job finalizado | rut=%s-%s | %s", p["rut"], p["dv"], pdf_queue_stats())
             _QUEUE.task_done()
 
 
@@ -103,7 +104,7 @@ def _execute_pdf_job(p: dict) -> None:
     # 2. Compras PDFs
     if p.get("run_compras_pdfs", True):
         try:
-            _run_compras_pdfs(
+            run_compras_pdfs_job(
                 rut=rut, dv=dv, clave=p["clave"], fecha=p["fecha"],
                 hostname=p.get("hostname", ""),
                 rut_apoderado=p.get("rut_apoderado"),
@@ -116,31 +117,14 @@ def _execute_pdf_job(p: dict) -> None:
 
 
 def _run_boletas_pdfs(rut: str, dv: str, clave: str, fecha: str, hostname: str, headless: bool) -> None:
-    from app.scrapers.boletas_csv import run as run_boletas
-
-    rut_completo = f"{rut}-{dv}"
     job_dir = build_job_dir(TEMP_DIR, "boletas_pdf", rut, dv, hostname)
-    output_file = job_dir / "registro_boletas.xls"
-    pdf_dir = job_dir / "boletas"
-    pdf_dir.mkdir(parents=True, exist_ok=True)
-
-    logger.info(
-        "[PDF-PIPELINE] Boletas PDFs | rut_login=%s | hostname=%s",
-        rut_completo, hostname or "(sin hostname)",
+    run_scraper(
+        "boletas_pdf", f"{rut}-{dv}", rut=rut, dv=dv, clave=clave, fecha=fecha,
+        output_file=str(job_dir / "registro_boletas.xls"), headless=headless, hostname=hostname,
     )
 
-    with sii_serial_execution("boletas_pdf", rut_completo, priority="background"):
-        with sync_playwright() as pw:
-            run_boletas(
-                playwright=pw, rut=rut, dv=dv, clave=clave, fecha=fecha,
-                output_file=output_file, headless=headless, hostname=hostname,
-                pdf_dir=pdf_dir, descargar_pdfs=True,
-            )
 
-    logger.info("[PDF-PIPELINE] Boletas PDFs completado | rut=%s", rut_completo)
-
-
-def _run_compras_pdfs(
+def run_compras_pdfs_job(
     rut: str, dv: str, clave: str, fecha: str, hostname: str,
     rut_apoderado: str | None, dv_apoderado: str | None, clave_apoderado: str | None,
     headless: bool,
@@ -163,23 +147,11 @@ def _run_compras_pdfs(
         )
         return
 
-    from app.scrapers.compras_pdf import run as run_compras_pdf
-
-    rut_login = f"{rut_apoderado}-{dv_apoderado}"
-    logger.info(
-        "[PDF-PIPELINE] Compras PDFs | rut_empresa=%s | rut_login=%s | hostname=%s",
-        rut_completo, rut_login, hostname or "(sin hostname)",
+    run_scraper(
+        "compras_pdf", f"{rut_apoderado}-{dv_apoderado}", rut_empresa=rut_completo,
+        clave=clave, fecha=fecha, hostname=hostname, rut_apoderado=rut_apoderado,
+        dv_apoderado=dv_apoderado, clave_apoderado=clave_apoderado, headless=headless,
     )
-
-    with sii_serial_execution("compras_pdf", rut_login, priority="background"):
-        with sync_playwright() as pw:
-            run_compras_pdf(
-                playwright=pw, rut_empresa=rut_completo, clave=clave, fecha=fecha,
-                hostname=hostname, rut_apoderado=rut_apoderado, dv_apoderado=dv_apoderado,
-                clave_apoderado=clave_apoderado, headless=headless,
-            )
-
-    logger.info("[PDF-PIPELINE] Compras PDFs completado | rut=%s", rut_completo)
 
 
 # ── API publica ─────────────────────────────────────────────────────────────
@@ -214,7 +186,7 @@ def schedule_pdfs(
         Dict con scheduled, reason y estado de la cola.
     """
     if not (run_compras_pdfs or run_boletas_pdfs):
-        return {"scheduled": False, "reason": "disabled", **_state_snapshot()}
+        return {"scheduled": False, "reason": "disabled", **pdf_queue_stats()}
 
     _ensure_worker()
 
@@ -231,14 +203,14 @@ def schedule_pdfs(
     with _STATE_LOCK:
         if job_key in _PENDING_KEYS or job_key in _RUNNING_KEYS:
             logger.info("[PDF-PIPELINE] Job duplicado omitido | rut=%s-%s", rut, dv)
-            return {"scheduled": False, "reason": "duplicate", **_state_snapshot()}
+            return {"scheduled": False, "reason": "duplicate", **pdf_queue_stats()}
 
         try:
             _QUEUE.put_nowait(job)
         except Full:
             logger.warning("[PDF-PIPELINE] Cola llena | rut=%s-%s", rut, dv)
-            return {"scheduled": False, "reason": "queue_full", **_state_snapshot()}
+            return {"scheduled": False, "reason": "queue_full", **pdf_queue_stats()}
 
         _PENDING_KEYS.add(job_key)
-        logger.info("[PDF-PIPELINE] Job encolado | rut=%s-%s | %s", rut, dv, _state_snapshot())
-        return {"scheduled": True, "reason": "enqueued", **_state_snapshot()}
+        logger.info("[PDF-PIPELINE] Job encolado | rut=%s-%s | %s", rut, dv, pdf_queue_stats())
+        return {"scheduled": True, "reason": "enqueued", **pdf_queue_stats()}

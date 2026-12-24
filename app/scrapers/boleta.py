@@ -3,7 +3,6 @@
 import re
 import sys
 import time
-import json
 import csv
 import html
 import argparse
@@ -24,6 +23,7 @@ from playwright.sync_api import (
 
 from app.core.browser import build_chromium_launch_kwargs
 from app.scrapers.sii_session import close_sii_session
+from app.utils.pdf_cache import boleta_filename, load_cache, save_cache
 
 # ========= Constantes/UI =========
 ERR_TXT = "Su requerimiento no ha sido bien recepcionado"
@@ -55,33 +55,12 @@ PLANILLA_REINTENTOS_DEF = 2
 
 SAVE_PDF_URL = "https://frank.unabase.com/node/savePdfBoleta"
 
-BOLETA_PDF_CACHE_DIR = Path("downloads") / "_cache"
-BOLETA_PDF_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-
-
-def _boleta_cache_path(hostname: str) -> Path:
-    safe_host = re.sub(r"[^\w\-]", "_", (hostname or "sin_hostname").strip()) or "sin_hostname"
-    return BOLETA_PDF_CACHE_DIR / f"boletas_descargadas_{safe_host}.json"
-
-
 def load_boleta_pdf_cache(hostname: str) -> Set[str]:
-    path = _boleta_cache_path(hostname)
-    if not path.exists():
-        return set()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return set(data) if isinstance(data, list) else set()
-    except Exception as exc:
-        log(f"No se pudo leer cache de boletas descargadas {path}: {exc}")
-        return set()
+    return load_cache(hostname, boletas=True)
 
 
 def save_boleta_pdf_cache(hostname: str, cache: Set[str]) -> None:
-    path = _boleta_cache_path(hostname)
-    try:
-        path.write_text(json.dumps(sorted(cache), ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception as exc:
-        log(f"No se pudo guardar cache de boletas descargadas {path}: {exc}")
+    save_cache(hostname, cache, boletas=True)
 
 
 def enviar_pdf_a_api(download, nombre_archivo: str, hostname: Optional[str], session: requests.Session) -> bool:
@@ -343,22 +322,18 @@ def describir_estado_mensual(page) -> str:
     return ", ".join(partes)
 
 
+_CLAVE_FILA_JS = """prev => {
+    const row = document.querySelector('tr.reporte');
+    if (!row || row.cells.length < 5) return '';
+    const key = [1, 3, 4].map(i => row.cells[i].innerText.trim()).join('|');
+    if (key === '||') return '';
+    return prev == null ? key : key !== prev;
+}"""
+
+
 def obtener_clave_primera_fila_mensual(page) -> str:
-    selector_filas = (
-        'tr.reporte:has(a[href*="ObtenerBoletaPdf"]), '
-        'tr.reporte:has(a[onclick*="ObtenerBoletaPdf"])'
-    )
-
     try:
-        fila = page.locator(selector_filas).first
-        if fila.count() == 0:
-            return ""
-
-        columnas = fila.locator("td")
-        folio = _safe_text(columnas.nth(1))
-        fecha = _safe_text(columnas.nth(3))
-        rut = _safe_text(columnas.nth(4))
-        return "|".join([folio, fecha, rut]).strip("|")
+        return page.evaluate(_CLAVE_FILA_JS)
     except Exception:
         return ""
 
@@ -472,14 +447,17 @@ def ir_a_pagina_siguiente_mensual(
     click_con_fallback(btn, "Pagina Siguiente", retries_click, backoff_base_ms)
 
     start = time.time()
-    ultimo_estado = describir_estado_mensual(page)
+    if primera_fila_antes:
+        # El SII puede cambiar el número de página antes que la tabla. Esperar
+        # en el navegador evita consultar el DOM por cada intervalo de sondeo.
+        try:
+            page.wait_for_function(_CLAVE_FILA_JS, arg=primera_fila_antes, timeout=timeout_ms)
+            esperar_vista_mensual_lista(page)
+            return True
+        except PwTimeoutError as exc:
+            raise RuntimeError("La primera boleta no cambió al avanzar de página") from exc
 
     while (time.time() - start) * 1000 < timeout_ms:
-        try:
-            page.wait_for_load_state("networkidle", timeout=1200)
-        except Exception:
-            pass
-
         try:
             planilla = esperar_vista_mensual_lista(page, timeout_ms=2000)
             planilla_lista = planilla.is_visible() and planilla.is_enabled()
@@ -487,22 +465,12 @@ def ir_a_pagina_siguiente_mensual(
             planilla_lista = False
 
         pagina_despues, total_despues = obtener_info_paginacion_mensual(page)
-        primera_fila_despues = obtener_clave_primera_fila_mensual(page)
-        ultimo_estado = describir_estado_mensual(page)
-
         cambio_pagina = (
             pagina_antes is not None
             and pagina_despues is not None
             and pagina_despues != pagina_antes
         )
-        cambio_fila = bool(
-            primera_fila_antes
-            and primera_fila_despues
-            and primera_fila_despues != primera_fila_antes
-        )
-
-        # Si la planilla esta lista y detectamos cambio de pagina o fila
-        if planilla_lista and (cambio_pagina or cambio_fila):
+        if planilla_lista and cambio_pagina:
             log(
                 "Pagina mensual lista: "
                 f"actual={pagina_despues or '?'} total={total_despues or '?'}"
@@ -511,7 +479,7 @@ def ir_a_pagina_siguiente_mensual(
 
         # Si la planilla esta lista pero no pudimos detectar cambio (info de paginacion no disponible),
         # aceptar el avance si paso suficiente tiempo para que la pagina se cargue
-        if planilla_lista and pagina_antes is None and primera_fila_antes == "":
+        if planilla_lista and pagina_antes is None:
             elapsed_ms = (time.time() - start) * 1000
             if elapsed_ms > 2000:
                 log(
@@ -522,13 +490,7 @@ def ir_a_pagina_siguiente_mensual(
 
         page.wait_for_timeout(300)
 
-    # En vez de lanzar excepcion, retornar False para que el loop de paginacion
-    # se detenga graciosamente en lugar de abortar toda la operacion
-    log(
-        "No se pudo confirmar avance a pagina siguiente. "
-        f"Ultimo estado observado: {ultimo_estado}"
-    )
-    return False
+    raise RuntimeError(f"No se pudo confirmar el avance de página: {describir_estado_mensual(page)}")
 
 
 def click_con_fallback(locator, descripcion: str, retries: int, backoff_base_ms: int) -> None:
@@ -822,30 +784,6 @@ def _parsear_planilla_boletas(xls_path: Path) -> Tuple[str, Optional[str], List[
 
     return modo, info_line, headers, filas
 
-# --- helpers filename seguros ---
-def _sanitize_filename(s: str) -> str:
-    s = unicodedata.normalize("NFKD", s)
-    s = "".join(c for c in s if not unicodedata.combining(c))
-    s = re.sub(r"[^\w\-. ]+", "_", s, flags=re.UNICODE)
-    s = re.sub(r"\s+", "_", s).strip("_")
-    return s or "boleta"
-
-def _safe_text(loc):
-    try:
-        return loc.inner_text().strip()
-    except Exception:
-        return ""
-
-def _rut_para_nombre(rut_txt: str) -> str:
-    """
-    Normaliza el RUT para usar en el nombre de archivo:
-    - quita puntos, espacios y guion
-    - mantiene dígitos y K/k (pasa a mayúscula)
-    """
-    s = (rut_txt or "").upper()
-    s = re.sub(r'[^0-9K]', '', s)  # deja solo 0-9 y K
-    return s
-
 
 def _normalizar_texto_clave(texto: str) -> str:
     s = (texto or "").replace("\xa0", " ").strip()
@@ -1003,41 +941,28 @@ def _descargar_pdfs_boletas_pagina(
         return 0
 
     filas = page.locator(selector_filas)
-    total = filas.count()
-    log(f"Filas encontradas (con PDF): {total}")
-
+    # Leer toda la página en una sola llamada. Un estado sin enlace no debe
+    # esperar el timeout de Playwright para cada una de las filas.
+    datos = filas.evaluate_all("""rows => rows.map(row => {
+        const cells = row.querySelectorAll('td');
+        return [
+            cells[1]?.innerText.trim() || '',
+            cells[2]?.querySelector('a')?.innerText.trim() || cells[2]?.innerText.trim() || '',
+            cells[4]?.innerText.trim() || ''
+        ];
+    })""")
     descargados = 0
-    for i in range(total):
+    omitidos = 0
+    for i, (folio, estado, rut) in enumerate(datos):
         if max_descargas is not None and descargados >= max_descargas:
             break
-
-        fila = filas.nth(i)
-        link_pdf = fila.locator('a[href*="ObtenerBoletaPdf"], a[onclick*="ObtenerBoletaPdf"]').first
-
         try:
-            if link_pdf.count() == 0:
-                log(f"Fila {i+1}: sin link PDF → salto.")
-                continue
-
-            columnas = fila.locator("td")
-            folio = _safe_text(columnas.nth(1))
-            estado = _safe_text(columnas.nth(2).locator("a").first) or _safe_text(columnas.nth(2))
-            rut_txt = _safe_text(columnas.nth(4))
-            rut_norm = _rut_para_nombre(rut_txt)
-
-            folio = re.sub(r"\s+", "", folio)
-            estado = estado.strip().upper() if estado else "SIN_ESTADO"
-            if not rut_norm:
-                rut_norm = "SINRUT"
-
-            nombre_archivo = _sanitize_filename(f"boleta_{folio}_{estado}_{rut_norm}.pdf")
-            ruta_salida = carpeta_destino / nombre_archivo
-
-            # Verificar en cache si ya fue descargado previamente
+            nombre_archivo = boleta_filename(folio, estado, rut)
             if downloaded_cache is not None and nombre_archivo in downloaded_cache:
-                log(f"Cache: ya descargado previamente → salto: {nombre_archivo}")
+                omitidos += 1
                 continue
 
+            ruta_salida = carpeta_destino / nombre_archivo
             if guardar_local and ruta_salida.exists():
                 log(f"Ya existe: {ruta_salida.name} → salto.")
                 if downloaded_cache is not None:
@@ -1045,8 +970,9 @@ def _descargar_pdfs_boletas_pagina(
                 continue
 
             log(f"Descargando PDF fila {i+1}: {nombre_archivo}")
-            with page.expect_download() as dl:
-                link_pdf.click()
+            link_pdf = filas.nth(i).locator('a[href*="ObtenerBoletaPdf"], a[onclick*="ObtenerBoletaPdf"]').first
+            with page.expect_download(timeout=20000) as dl:
+                link_pdf.click(timeout=6000)
             download = dl.value
 
             failure = download.failure()
@@ -1076,11 +1002,14 @@ def _descargar_pdfs_boletas_pagina(
                 descargados += 1
                 if downloaded_cache is not None:
                     downloaded_cache.add(nombre_archivo)
+                    if descargados % 10 == 0:
+                        save_boleta_pdf_cache(hostname or "default", downloaded_cache)
 
         except Exception as e:
             log(f"Error en descarga de PDF (fila {i+1}): {e}")
             continue
 
+    log(f"PDFs en página: {len(datos)}, en cache: {omitidos}, enviados: {descargados}")
     return descargados
 
 # ---------- Navegación / flujo ----------
@@ -1117,7 +1046,7 @@ def descargar_pdfs_boletas(
             if restantes == 0:
                 break
 
-        total_descargados += _descargar_pdfs_boletas_pagina(
+        enviados = _descargar_pdfs_boletas_pagina(
             page,
             carpeta_destino,
             max_descargas=restantes,
@@ -1126,6 +1055,10 @@ def descargar_pdfs_boletas(
             guardar_local=guardar_local,
             downloaded_cache=downloaded_cache,
         )
+
+        total_descargados += enviados
+        if enviados:
+            save_boleta_pdf_cache(cache_key, downloaded_cache)
 
         if not paginar:
             break
@@ -1136,8 +1069,6 @@ def descargar_pdfs_boletas(
         if not ir_a_pagina_siguiente_mensual(page, retries_click, backoff_base_ms):
             break
 
-    # Guardar cache actualizada
-    save_boleta_pdf_cache(cache_key, downloaded_cache)
     log(f"[CACHE] Cache boletas actualizada para '{cache_key}': {len(downloaded_cache)} PDFs totales registrados")
 
     return total_descargados
@@ -1159,14 +1090,7 @@ def navegar_a_consultar_boletas(page, retries_click: int, backoff_base_ms: int) 
 def hacer_login(page, rut: str, dv: Optional[str], clave: str,
                 retries_click: int, backoff_base_ms: int) -> None:
     log("Autenticando…")
-    # Esperar a que la página de login cargue completamente
-    log("Esperando que cargue la página de login...")
-    try:
-        page.wait_for_load_state("networkidle", timeout=10000)
-    except:
-        pass
-    page.wait_for_timeout(500)
-    
+    page.locator("#clave, input[type='password']").first.wait_for(state="visible", timeout=15000)
     forzar_formato_rut(page, rut, dv)
     page.locator("#clave, input[type='password']").first.fill(clave)
     ingresar = page.get_by_role("button", name=re.compile(r"Ingresar$", re.I)).first
@@ -1544,7 +1468,8 @@ def abrir_mensual_y_descargar(page, out_xls: Path, out_csv: Path,
                                session: Optional[requests.Session] = None,
                                hostname: Optional[str] = None,
                                pdf_dir: Optional[Path] = None,
-                               descargar_pdfs: bool = False) -> ResultDescarga:
+                               descargar_pdfs: bool = False,
+                               solo_pdfs: bool = False) -> ResultDescarga:
     # Esperar al form de selección "Mensual" (el select de mes)
     try:
         page.wait_for_selector('select[name="cbmesinformemensual"]', timeout=15000)
@@ -1577,7 +1502,13 @@ def abrir_mensual_y_descargar(page, out_xls: Path, out_csv: Path,
         'input[type="button"][onclick*="validar_mensual_rec"]'
     ).first
     safe_click(btn_mensual, "Consultar Mensual", retries_click, backoff_base_ms)
-    page.wait_for_timeout(500)
+    if solo_pdfs:
+        esperar_vista_mensual_lista(page)
+        enviados = descargar_pdfs_boletas(
+            page, pdf_dir or out_xls.parent / "boletas", session=session,
+            hostname=hostname, retries_click=retries_click, backoff_base_ms=backoff_base_ms,
+        )
+        return ResultDescarga(modo_conversion="solo_pdfs", pdfs_descargados=enviados)
 
     return _abrir_mensual_y_descargar_paginado(
         page,
@@ -1608,6 +1539,7 @@ def run(playwright: Playwright,
         hostname: Optional[str] = None,
         pdf_dir: Optional[Path] = None,
         descargar_pdfs: Optional[bool] = None,
+        solo_pdfs: bool = False,
     ) -> None:
 
     out_xls = out_path.with_suffix(".xls") if out_path.suffix.lower() != ".xls" else out_path
@@ -1673,11 +1605,13 @@ def run(playwright: Playwright,
             hostname=hostname,
             pdf_dir=pdf_dir,
             descargar_pdfs=descargar_pdfs,
+            solo_pdfs=solo_pdfs,
         )
-        log(
-            f"Descarga consolidada OK: paginas={resultado.paginas_procesadas}, "
-            f"modo={resultado.modo_conversion}"
-        )
+        if not solo_pdfs:
+            log(
+                f"Descarga consolidada OK: paginas={resultado.paginas_procesadas}, "
+                f"modo={resultado.modo_conversion}"
+            )
         if descargar_pdfs:
             log(f"PDFs enviados: {resultado.pdfs_descargados}")
 

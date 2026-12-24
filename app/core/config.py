@@ -38,7 +38,9 @@ DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
 PDF_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 # ── Timeouts ───────────────────────────────────────────────────────────────
-SCRAPER_TIMEOUT_S: int = 600  # 10 min para cada descarga de CSV
+SCRAPER_TIMEOUT_S = max(1, int(os.getenv("SII_SCRAPER_TIMEOUT_S", "180")))
+PDF_TIMEOUT_S = max(1, int(os.getenv("SII_PDF_TIMEOUT_S", "600")))
+SESSION_WAIT_S = max(1, int(os.getenv("SII_SESSION_WAIT_S", "90")))
 DEFAULT_TIMEZONE: str = "America/Santiago"
 
 # ── Scheduler de PDFs de compras (proceso aislado) ────────────────────────

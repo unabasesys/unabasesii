@@ -1,13 +1,12 @@
 import argparse
 import calendar
 import html
-import json
 import logging
 import re
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Optional, Set
+from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
 import requests
@@ -15,14 +14,13 @@ from playwright.sync_api import Playwright, TimeoutError as PlaywrightTimeoutErr
 
 from app.core.browser import build_chromium_launch_kwargs
 from app.scrapers.sii_session import close_sii_session
+from app.utils.pdf_cache import load_cache as load_downloaded_cache, save_cache as save_downloaded_cache
 
 logger = logging.getLogger(__name__)
 
 DOWNLOAD_DIR = Path("downloads")
 DOWNLOAD_DIR.mkdir(exist_ok=True)
 
-PDF_CACHE_DIR = Path("downloads") / "_cache"
-PDF_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 URL_DOCS = "https://www1.sii.cl/cgi-bin/Portal001/mipeLaunchPage.cgi?OPCION=1&TIPO=4"
 SERVICIOS_ONLINE_URL = "https://www.sii.cl/servicios_online/1039-.html"
@@ -54,31 +52,6 @@ def abs_url(href: str) -> str:
     if href.startswith("/"):
         return BASE_URL + href
     return BASE_URL + "/" + href
-
-
-def _cache_path_for_host(hostname: str) -> Path:
-    safe_host = re.sub(r"[^\w\-]", "_", (hostname or "sin_hostname").strip()) or "sin_hostname"
-    return PDF_CACHE_DIR / f"descargados_{safe_host}.json"
-
-
-def load_downloaded_cache(hostname: str) -> Set[str]:
-    path = _cache_path_for_host(hostname)
-    if not path.exists():
-        return set()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return set(data) if isinstance(data, list) else set()
-    except Exception as exc:
-        logger.warning("No se pudo leer cache de descargados %s: %s", path, exc)
-        return set()
-
-
-def save_downloaded_cache(hostname: str, cache: Set[str]) -> None:
-    path = _cache_path_for_host(hostname)
-    try:
-        path.write_text(json.dumps(sorted(cache), ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception as exc:
-        logger.warning("No se pudo guardar cache de descargados %s: %s", path, exc)
 
 
 def resolve_periodo_descarga(
@@ -1606,6 +1579,8 @@ def download_and_upload_compras_pdfs(
             ):
                 ok += 1
                 downloaded_cache.add(doc["filename"])
+                if ok % 10 == 0:
+                    save_downloaded_cache(cache_key, downloaded_cache)
 
             time.sleep(0.1)
 

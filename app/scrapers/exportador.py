@@ -14,7 +14,6 @@ from app.services.compras_registry import consolidate_compras_csv, read_compras_
 DOWNLOAD_TIMEOUT_MS = 90_000
 DOWNLOAD_RETRIES = 2
 DEFAULT_TIMEZONE = "America/Santiago"
-UI_SETTLE_MS = 250
 
 
 def guardar_diagnostico(page, ruta_destino: Path, nombre: str) -> None:
@@ -153,52 +152,28 @@ def run(playwright: Playwright, rut_usuario: str, clave_usuario: str, fecha: str
 
     try:
         print("Navegando al sitio del SII...")
-        page.goto("https://www.sii.cl/servicios_online/1039-.html")
+        page.goto("https://www.sii.cl/servicios_online/1039-.html", wait_until="domcontentloaded")
 
         print("Accediendo al Registro de Compras y Ventas...")
         page.get_by_role("paragraph").filter(has_text="Registro de Compras y Ventas").get_by_role("link").click()
         page.get_by_role("link", name="Ingresar al Registro de").click()
 
         print("Autenticando usuario...")
-        try:
-            page.wait_for_load_state("networkidle", timeout=10_000)
-        except Exception:
-            pass
-        page.wait_for_timeout(UI_SETTLE_MS)
-
         page.get_by_role("textbox", name="Ej:").fill(rut_usuario)
         page.locator("#clave").fill(clave_usuario)
         page.get_by_role("button", name="Ingresar", exact=True).click()
 
-        print("Esperando respuesta del login...")
+        print("Esperando formulario del RCV...")
+        periodo_mes = page.locator("#periodoMes")
+        error_login = page.get_by_text(re.compile(
+            r"(?:clave|contraseña|rut).{0,50}(?:incorrect[ao]|inválid[ao]|bloquead[ao])", re.I
+        )).locator("visible=true")
         try:
-            page.wait_for_load_state("domcontentloaded", timeout=4_000)
-        except Exception:
-            pass
-        page.wait_for_timeout(UI_SETTLE_MS)
-
-        try:
-            error_text = page.locator("text=/error|incorrecto|inválido/i").first
-            if error_text.is_visible(timeout=2_000):
-                error_msg = error_text.text_content()
-                print(f"Error de login detectado: {error_msg}")
-                raise Exception(f"Error de autenticación: {error_msg}")
-        except Exception:
-            pass
-
-        print("Esperando carga del formulario después del login...")
-        try:
-            page.wait_for_load_state("networkidle", timeout=20_000)
-        except Exception:
-            pass
-        page.wait_for_timeout(500)
-
-        print("Buscando selector #periodoMes...")
-        try:
-            page.wait_for_selector("#periodoMes", timeout=60_000)
-            print("Selector #periodoMes encontrado!")
+            periodo_mes.or_(error_login).first.wait_for(state="visible", timeout=45_000)
+            if not periodo_mes.is_visible():
+                raise RuntimeError("El SII rechazó la autenticación")
         except Exception as exc:
-            print(f"Error: No se encontró el selector #periodoMes: {exc}")
+            print(f"Error al ingresar al RCV: {exc}")
             print("Haciendo captura de pantalla para diagnóstico...")
             try:
                 diag_dir = ruta_destino.parent / "_diag"

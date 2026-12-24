@@ -18,9 +18,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.core.config import DEBUG, HOST, PORT
+from app.core.execution_gate import session_stats
 from app.core.logging import setup_logging
 from app.api.sii_router import router as sii_router
 from app.services.compras_pdf_scheduler import start_compras_pdf_scheduler
+from app.services.pdf_pipeline import pdf_queue_stats
 
 # Configurar logging antes de todo
 setup_logging(level=logging.DEBUG if DEBUG else logging.INFO)
@@ -71,7 +73,7 @@ async def root():
 
 @app.get("/health")
 async def health():
-    return {"status": "healthy"}
+    return {"status": "healthy", "sessions": session_stats(), "pdf_queue": pdf_queue_stats()}
 
 
 # ── Error handler global ───────────────────────────────────────────────────
