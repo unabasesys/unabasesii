@@ -27,12 +27,13 @@ def _download(tipo: str, request: SiiRequest, queued_at: float) -> tuple[list, b
     try:
         job = build_job_dir(TEMP_DIR, tipo, rut, dv, request.hostname)
         csv_path = job / f"registro_{tipo}.csv"
-        params = dict(clave=request.clave, fecha=request.fecha, headless=SII_HEADLESS,
+        params = dict(fecha=request.fecha, headless=SII_HEADLESS,
                       hostname=request.hostname, queued_at=queued_at)
         if tipo == "compras":
-            run_scraper("compras_csv", login, rut_usuario=login, ruta_csv=str(csv_path), **params)
+            run_scraper("compras_csv", login, rut_usuario=login, clave_usuario=request.clave,
+                        ruta_csv=str(csv_path), **params)
         else:
-            run_scraper("boletas_csv", login, rut=rut, dv=dv,
+            run_scraper("boletas_csv", login, rut=rut, dv=dv, clave=request.clave,
                         output_file=str(csv_path.with_suffix(".xls")), **params)
         # El subproceso ya cerró el archivo antes de salir.
         if not csv_path.is_file() or not csv_path.stat().st_size:

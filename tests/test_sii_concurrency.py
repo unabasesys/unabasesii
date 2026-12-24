@@ -1,9 +1,12 @@
 import asyncio
+import io
 import json
 import subprocess
+import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
@@ -75,6 +78,37 @@ class GateTests(unittest.TestCase):
         self.assertEqual(key, _build_job_key(dict(params, fecha="2026-12-04", rut_apoderado="3")))
         self.assertNotEqual(key, _build_job_key(dict(params, fecha="2026-11-03")))
         self.assertNotEqual(key, _build_job_key(dict(params, hostname="b")))
+
+
+class ScraperDispatchTests(unittest.TestCase):
+    def test_csv_parameters_reach_the_real_wrappers(self):
+        request = SiiRequest(rut="12345678", dv="K", fecha="2026-12-03", clave="demo", hostname="test")
+        # Recorrer el contrato JSON de ambos procesos sin conectarse al SII.
+        with tempfile.TemporaryDirectory() as tmp, patch.object(service, "TEMP_DIR", Path(tmp)), patch(
+            "app.scrapers.compras_csv._run_compras", autospec=True
+        ) as compras, patch("app.scrapers.boletas_csv._run_boletas", autospec=True) as boletas, patch(
+            "playwright.sync_api.sync_playwright"
+        ), patch("app.core.logging.setup_logging"), patch.object(scraper_process.subprocess, "Popen") as launch:
+            proc = launch.return_value.__enter__.return_value
+            proc.returncode = 0
+
+            def execute(payload, timeout):
+                with patch.object(scraper_process.sys, "stdin") as stdin:
+                    stdin.buffer = io.BytesIO(payload)
+                    scraper_process._main(launch.call_args.args[0][-1])
+
+            proc.communicate.side_effect = execute
+            compras.side_effect = lambda **kw: Path(kw["ruta_csv"]).write_text(
+                "Tipo Doc;RUT Proveedor;Folio\n33;12345678-K;42\n", encoding="utf-8")
+            boletas.side_effect = lambda **kw: kw["out_path"].with_suffix(".csv").write_text(
+                "Boletas\n\nN°,Rut,Estado\n43,12345678-K,VIG\n", encoding="utf-8")
+            for tipo, folio in (("compras", "42"), ("boletas", "43")):
+                with self.subTest(tipo=tipo):
+                    docs, ok = service._download(tipo, request, time.monotonic())
+                    self.assertTrue(ok)
+                    self.assertEqual([doc["folio"] for doc in docs], [folio])
+            self.assertEqual(compras.call_args.kwargs["clave_usuario"], request.clave)
+            self.assertEqual(boletas.call_args.kwargs["clave"], request.clave)
 
 
 class RequestTests(unittest.IsolatedAsyncioTestCase):

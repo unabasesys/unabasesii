@@ -33,7 +33,6 @@ BTN_CONSULTAS_RE = re.compile(r"Consultas sobre boletas", re.I)
 LINK_RECIBIDAS_RE = re.compile(r"Consultar boletas recibidas", re.I)
 ROW_MENSUAL_RE = re.compile(r"Mensual de Boletas de", re.I)
 PAGINA_SIGUIENTE_RE = re.compile(r"p[aá]gina\s+siguiente", re.I)
-PAGINA_INFO_RE = re.compile(r"p[aá]gina\s+(\d+)\s+de\s+(\d+)", re.I)
 
 # CSS selector directo para el boton Planilla (sin get_by_role)
 PLANILLA_CSS_SELECTOR = (
@@ -216,67 +215,32 @@ def obtener_locator_pagina_siguiente(page):
     return candidatos[0].first
 
 
+# Leer el número renderizado y las filas en la misma instantánea.
+# pagina_solicitada cambia al hacer click, incluso si el SII no responde.
+_ESTADO_PAGINA_JS = r"""anterior => {
+    const texto = document.body?.innerText || '';
+    const indicador = texto.match(/\bp[aá]g(?:ina)?\.?\s*(\d+)\s*(?:de|\/)\s*(\d+)/i);
+    const actual = Number(indicador?.[1] || document.querySelector('input[name="pagina_actual"]')?.value) || null;
+    const total = Number(indicador?.[2]) || null;
+    const filas = Array.from(document.querySelectorAll('tr.reporte'))
+        .filter(row => row.querySelector('a[href*="ObtenerBoletaPdf"], a[onclick*="ObtenerBoletaPdf"]')
+            || /^\d+$/.test(row.cells[1]?.innerText.trim() || ''))
+        .map(row => [1, 3, 4].map(i => row.cells[i]?.innerText.trim() || '').join('|'))
+        .join('\n');
+    if (!anterior) return {actual, total, filas, documento: performance.timeOrigin};
+
+    const numerada = anterior.actual !== null && actual !== null;
+    if (numerada && actual !== anterior.actual + 1) return false;
+    if (anterior.filas && !filas) return false;
+    if (filas && filas !== anterior.filas) return true;
+    // Una navegación completa también puede repetir las filas visibles.
+    return numerada && (!anterior.filas || performance.timeOrigin !== anterior.documento);
+}"""
+
+
 def obtener_info_paginacion_mensual(page) -> Tuple[Optional[int], Optional[int]]:
-    actual = None
-    total = None
-
-    # Estrategia 1: input hidden pagina_actual (refleja la pagina renderizada).
-    # Se prefiere sobre pagina_solicitada porque este ultimo puede haber sido
-    # incrementado por JS antes del submit y no reflejar la pagina actual.
-    try:
-        pagina_actual = page.locator('input[name="pagina_actual"]').first
-        if pagina_actual.count() > 0:
-            valor = (pagina_actual.input_value() or "").strip()
-            if valor.isdigit():
-                actual = int(valor)
-    except Exception:
-        pass
-
-    # Estrategia 2: input hidden pagina_solicitada (fallback)
-    if actual is None:
-        try:
-            pagina_solicitada = page.locator('input[name="pagina_solicitada"]').first
-            if pagina_solicitada.count() > 0:
-                valor = (pagina_solicitada.input_value() or "").strip()
-                if valor.isdigit():
-                    actual = int(valor)
-        except Exception:
-            pass
-
-    # Estrategia 3: texto "página X de Y" en la pagina
-    # IMPORTANTE: chequear count() primero para evitar que inner_text() espere
-    # el default_timeout (45s) cuando el texto no existe.
-    try:
-        loc_pag = page.get_by_text(PAGINA_INFO_RE, exact=False)
-        if loc_pag.count() > 0:
-            texto = loc_pag.first.inner_text(timeout=1500)
-            match = PAGINA_INFO_RE.search(texto or "")
-            if match:
-                actual = actual or int(match.group(1))
-                total = int(match.group(2))
-    except Exception:
-        pass
-
-    # Estrategia 4: buscar en todo el body con JS si las anteriores fallaron
-    if actual is None or total is None:
-        try:
-            info = page.evaluate("""() => {
-                const body = document.body.innerText || '';
-                // Buscar "página X de Y" o "Pagina X de Y"
-                const m = body.match(/[Pp][aá]gina\\s+(\\d+)\\s+de\\s+(\\d+)/);
-                if (m) return { actual: parseInt(m[1]), total: parseInt(m[2]) };
-                // Buscar "Pag. X de Y" o "Pag X/Y"
-                const m2 = body.match(/[Pp]ag\\.?\\s*(\\d+)\\s*(?:de|\\/)\\s*(\\d+)/);
-                if (m2) return { actual: parseInt(m2[1]), total: parseInt(m2[2]) };
-                return null;
-            }""")
-            if info:
-                actual = actual or info.get("actual")
-                total = total or info.get("total")
-        except Exception:
-            pass
-
-    return actual, total
+    estado = page.evaluate(_ESTADO_PAGINA_JS)
+    return estado["actual"], estado["total"]
 
 
 def describir_estado_mensual(page) -> str:
@@ -320,22 +284,6 @@ def describir_estado_mensual(page) -> str:
         partes.append(f"planilla_error={type(e).__name__}")
 
     return ", ".join(partes)
-
-
-_CLAVE_FILA_JS = """prev => {
-    const row = document.querySelector('tr.reporte');
-    if (!row || row.cells.length < 5) return '';
-    const key = [1, 3, 4].map(i => row.cells[i].innerText.trim()).join('|');
-    if (key === '||') return '';
-    return prev == null ? key : key !== prev;
-}"""
-
-
-def obtener_clave_primera_fila_mensual(page) -> str:
-    try:
-        return page.evaluate(_CLAVE_FILA_JS)
-    except Exception:
-        return ""
 
 
 def _buscar_planilla_en_frames(page):
@@ -424,73 +372,29 @@ def ir_a_pagina_siguiente_mensual(
     backoff_base_ms: int,
     timeout_ms: int = VISTA_MENSUAL_TIMEOUT_MS_DEF,
 ) -> bool:
+    anterior = page.evaluate(_ESTADO_PAGINA_JS)
+    actual, total = anterior["actual"], anterior["total"]
+    if actual and total and actual >= total:
+        return False
+
     btn = obtener_locator_pagina_siguiente(page)
-    try:
-        if btn.count() == 0 or not btn.is_visible() or not btn.is_enabled():
-            return False
-    except Exception:
+    if not btn.is_visible() or not btn.is_enabled():
+        if actual and total and actual < total:
+            raise RuntimeError(f"Falta el botón para avanzar desde la página {actual}/{total}")
         return False
 
-    pagina_antes, total_paginas = obtener_info_paginacion_mensual(page)
-    primera_fila_antes = obtener_clave_primera_fila_mensual(page)
-
-    # Si sabemos que estamos en la ultima pagina, no intentar avanzar
-    if pagina_antes is not None and total_paginas is not None and pagina_antes >= total_paginas:
-        log(f"Ya estamos en la ultima pagina ({pagina_antes}/{total_paginas})")
-        return False
-
-    log(
-        "Avanzando pagina mensual: "
-        f"actual={pagina_antes or '?'} total={total_paginas or '?'}"
-    )
-
+    log(f"Avanzando pagina mensual: actual={actual or '?'} total={total or '?'}")
     click_con_fallback(btn, "Pagina Siguiente", retries_click, backoff_base_ms)
+    try:
+        page.wait_for_function(_ESTADO_PAGINA_JS, arg=anterior, timeout=timeout_ms, polling=100)
+    except PwTimeoutError as exc:
+        nueva, _ = obtener_info_paginacion_mensual(page)
+        raise RuntimeError(
+            f"No se confirmó el avance de boletas: anterior={actual}, actual={nueva}, total={total}"
+        ) from exc
 
-    start = time.time()
-    if primera_fila_antes:
-        # El SII puede cambiar el número de página antes que la tabla. Esperar
-        # en el navegador evita consultar el DOM por cada intervalo de sondeo.
-        try:
-            page.wait_for_function(_CLAVE_FILA_JS, arg=primera_fila_antes, timeout=timeout_ms)
-            esperar_vista_mensual_lista(page)
-            return True
-        except PwTimeoutError as exc:
-            raise RuntimeError("La primera boleta no cambió al avanzar de página") from exc
-
-    while (time.time() - start) * 1000 < timeout_ms:
-        try:
-            planilla = esperar_vista_mensual_lista(page, timeout_ms=2000)
-            planilla_lista = planilla.is_visible() and planilla.is_enabled()
-        except Exception:
-            planilla_lista = False
-
-        pagina_despues, total_despues = obtener_info_paginacion_mensual(page)
-        cambio_pagina = (
-            pagina_antes is not None
-            and pagina_despues is not None
-            and pagina_despues != pagina_antes
-        )
-        if planilla_lista and cambio_pagina:
-            log(
-                "Pagina mensual lista: "
-                f"actual={pagina_despues or '?'} total={total_despues or '?'}"
-            )
-            return True
-
-        # Si la planilla esta lista pero no pudimos detectar cambio (info de paginacion no disponible),
-        # aceptar el avance si paso suficiente tiempo para que la pagina se cargue
-        if planilla_lista and pagina_antes is None:
-            elapsed_ms = (time.time() - start) * 1000
-            if elapsed_ms > 2000:
-                log(
-                    "Pagina mensual lista (sin info de paginacion previa para comparar): "
-                    f"actual={pagina_despues or '?'} total={total_despues or '?'}"
-                )
-                return True
-
-        page.wait_for_timeout(300)
-
-    raise RuntimeError(f"No se pudo confirmar el avance de página: {describir_estado_mensual(page)}")
+    esperar_vista_mensual_lista(page)
+    return True
 
 
 def click_con_fallback(locator, descripcion: str, retries: int, backoff_base_ms: int) -> None:
@@ -1278,9 +1182,9 @@ def _abrir_mensual_y_descargar_paginado(
     pag_idx = 0
     while True:
         pag_idx += 1
+        esperar_vista_mensual_lista(page)
         pagina_actual, total_paginas = obtener_info_paginacion_mensual(page)
         pagina_log = pagina_actual or pag_idx
-        esperar_vista_mensual_lista(page)
 
         if info_line is None:
             try:

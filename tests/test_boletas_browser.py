@@ -56,6 +56,53 @@ function ObtenerBoletaPdf(i) {
 
 @unittest.skipUnless(os.getenv("SII_TEST_BROWSER") == "1", "Activar SII_TEST_BROWSER=1 para probar Chromium")
 class BoletasBrowserTests(unittest.TestCase):
+    def test_four_full_navigations_with_repeated_first_row(self):
+        with sync_playwright() as pw:
+            channel = os.getenv("SII_TEST_BROWSER_CHANNEL")
+            browser = pw.chromium.launch(headless=True, **({"channel": channel} if channel else {}))
+            try:
+                page = browser.new_page()
+
+                def render(route):
+                    n = int(route.request.url.rsplit("/", 1)[1])
+                    route.fulfill(content_type="text/html; charset=utf-8", body=f"""
+                        <input type="hidden" name="pagina_actual" value="{n}">
+                        <p>Página {n} de 4</p><button>Planilla</button>
+                        <table><tr class="reporte"><td>PDF</td><td>1</td><td>VIG</td>
+                        <td>01/12/2026</td><td>12345678-K</td></tr></table>
+                        <button onclick="location.href='/{n + 1}'">Página Siguiente</button>""")
+
+                page.route("https://boletas.test/**", render)
+                page.goto("https://boletas.test/1")
+                for n in range(1, 5):
+                    self.assertEqual(boleta.obtener_info_paginacion_mensual(page), (n, 4))
+                    self.assertEqual(boleta.ir_a_pagina_siguiente_mensual(page, 1, 10, timeout_ms=1500), n < 4)
+            finally:
+                browser.close()
+
+    def test_static_first_row_and_requested_page_do_not_determine_progress(self):
+        with sync_playwright() as pw:
+            channel = os.getenv("SII_TEST_BROWSER_CHANNEL")
+            browser = pw.chromium.launch(headless=True, **({"channel": channel} if channel else {}))
+            try:
+                page = browser.new_page()
+                page.set_content("""<input name="pagina_solicitada" value="1">
+                    <p id="info">Página 1 de 4</p><button>Planilla</button>
+                    <table><tr class="reporte"><td></td><td>Folio</td><td>Estado</td><td>Fecha</td><td>Rut</td></tr>
+                    <tr class="reporte"><td><a href="#ObtenerBoletaPdf">PDF</a></td>
+                    <td id="folio">100</td><td>VIG</td><td>01/12/2026</td><td>12345678-K</td></tr></table>
+                    <button onclick="document.querySelector('input').value='2';
+                        setTimeout(() => {info.innerText='Página 2 de 4'; folio.innerText='101'}, 200)">
+                        Página Siguiente</button>""")
+                self.assertTrue(boleta.ir_a_pagina_siguiente_mensual(page, 1, 10, timeout_ms=1500))
+                self.assertEqual(page.locator("#folio").inner_text(), "101")
+                # El segundo click cambia solo el número solicitado, sin mover la tabla.
+                page.locator("button").last.evaluate("b => b.onclick = () => document.querySelector('input').value='3'")
+                with self.assertRaises(RuntimeError):
+                    boleta.ir_a_pagina_siguiente_mensual(page, 1, 10, timeout_ms=400)
+            finally:
+                browser.close()
+
     def test_pdf_only_downloads_two_missing_documents_without_exporting_spreadsheets(self):
         with tempfile.TemporaryDirectory() as directory, sync_playwright() as pw, patch.object(
             pdf_cache, "PDF_CACHE_DIR", Path(directory)
